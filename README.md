@@ -32,13 +32,17 @@ The general steps are:
 This demo workflow implements a simplified GWAS pipeline:
 
 - **Step 1: Simulate or provide genotype + phenotype data**  
-  - We use `plink --simulate-geno` to create a small test dataset.  
+  - We use `plink2 --dummy` to create a small test dataset.  
 
 - **Step 2: Association Testing**  
-  - Run `plink --assoc` with the genotype and phenotype files.  
+  - Run `plink2 --glm` with the genotype file and a random phenotype.  
 
 - **Step 3: Visualization**  
   - Plot a Manhattan plot using R.  
+
+- **Step 4: Annotation**  
+  - Annotate SNPs below `--p_threshold` (default `5e-8`) with VEP.  
+  - The phenotype is random, so usually no SNP passes and this step is skipped. Use a higher threshold, such as `--p_threshold 0.01`, to try it.  
 
 ---
 
