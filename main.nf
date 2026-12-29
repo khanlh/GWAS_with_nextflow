@@ -14,7 +14,7 @@ process simulate_genotype {
 
     script:
     """
-    plink2 --dummy 50 100 0.1 --make-bed --out geno
+    plink2 --dummy 500 1000 0.02 acgt --seed 1 --make-bed --out geno
     """
 }
 
@@ -46,11 +46,13 @@ process assoc_test {
     path qc_files
 
     output:
-    path "assoc_results.*", emit: gwas
+    path "assoc_results.*.glm.linear", emit: gwas
+    path "assoc_results.log"
 
     script:
     """
-    awk '{ if(NR>1) print \$1, \$2, rand() }' geno_qc.fam > pheno.txt
+    # Random phenotype. The .fam file has no header, so every line is a sample.
+    awk 'BEGIN { srand(1); print "#FID", "IID", "PHENO" } { print \$1, \$2, rand() }' geno_qc.fam > pheno.txt
 
     plink2 --bfile geno_qc \\
            --pheno pheno.txt \\
@@ -90,6 +92,7 @@ if ("P" %in% colnames(dat)) {
 } else {
     stop("T_STAT or P column not found")
 }
+dat <- dat[!is.na(dat\\\$PVAL), ]
 
 png(paste0(gsub(".*/", "", "\$f"), ".manhattan.png"), width=1000, height=600)
 manhattan(dat, chr="CHR", bp="POS", snp="ID", p="PVAL", main="GWAS Manhattan Plot", suggestiveline = -log10(1e-5), genomewideline = -log10(${params.p_threshold}))
@@ -111,12 +114,20 @@ process filter_snp_of_interest {
     path glm_files
 
     output:
-    path "snp_of_interest.txt", emit: snp_interest
+    path "snp_of_interest.txt"
+    path "vep_input.txt", emit: vep_input
 
     script:
     """
-    # Filter SNPs based on p-value threshold
-    awk -v threshold=${params.p_threshold} 'NR>1 && \$15<threshold {print \$0}' ${glm_files} > snp_of_interest.txt
+    # Keep SNPs below the p-value threshold; columns are found by name
+    awk -v threshold=${params.p_threshold} '
+        BEGIN { FS = OFS = "\\t"; printf "" > "vep_input.txt" }
+        FNR == 1 { for (i = 1; i <= NF; i++) col[\$i] = i; if (NR == 1) print; next }
+        \$col["P"] != "NA" && \$col["P"] + 0 < threshold {
+            print
+            # VEP default format: chromosome, start, end, alleles, strand, identifier
+            print \$col["#CHROM"], \$col["POS"], \$col["POS"], \$col["REF"] "/" \$col["ALT"], "+", \$col["ID"] > "vep_input.txt"
+        }' ${glm_files} > snp_of_interest.txt
     """
 }
 
@@ -135,17 +146,8 @@ process run_vep {
 
     script:
     """
-    # Check input file
-    if [ ! -s ${snp_file} ]; then
-        echo "Error: ${snp_file} is empty or does not exist" >&2
-        exit 1
-    fi
-
-    # Copy input file
-    cp ${snp_file} temp.txt
-
     # Run VEP online with --database
-    vep --input_file temp.txt \
+    vep --input_file ${snp_file} \
         --output_file vep_output.txt \
         --species homo_sapiens \
         --assembly GRCh38 \
@@ -161,8 +163,15 @@ process run_vep {
 workflow {
     geno_ch = simulate_genotype()
     qc_ch   = qc_genotype(geno_ch)
-    gwas_ch = assoc_test(qc_ch)
-    manhattan_ch = plot_manhattan(gwas_ch)
-    snp_interest_ch = filter_snp_of_interest(gwas_ch)
-    run_vep(snp_interest_ch)
+    assoc_test(qc_ch)
+    plot_manhattan(assoc_test.out.gwas)
+    filter_snp_of_interest(assoc_test.out.gwas)
+
+    // VEP only runs when at least one SNP passes the threshold
+    vep_ch = filter_snp_of_interest.out.vep_input
+        .filter { f ->
+            if (f.size() == 0) log.info "No SNP below ${params.p_threshold}: skipping VEP"
+            f.size() > 0
+        }
+    run_vep(vep_ch)
 }
